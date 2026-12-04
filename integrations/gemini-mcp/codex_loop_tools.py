@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
-from typing import Annotated
+from typing import Annotated, Literal
 
 from mcp.types import ToolAnnotations
 from pydantic import Field
@@ -57,24 +57,47 @@ def register_codex_loop(server, state):
         path = state / "projects.json"
         return json.loads(path.read_text()) if path.exists() else {}
 
-    def task_root(task_id):
+    def grant_root(path):
+        policy_path = state / "grant-roots.json"
+        roots = json.loads(policy_path.read_text()) if policy_path.is_file() else []
+        candidate = Path(path).expanduser().resolve(strict=True)
+        if not candidate.is_dir() or not any(
+            candidate != boundary and candidate.is_relative_to(boundary)
+            for boundary in (Path(root).expanduser().resolve() for root in roots)
+        ):
+            raise ValueError("Choose a folder inside a locally enabled authorization root.")
+        result = subprocess.run(["git", "-C", str(candidate), "rev-parse", "--show-toplevel"],
+                                capture_output=True, text=True, timeout=5)
+        if result.returncode == 0 and Path(result.stdout.strip()).resolve() != candidate:
+            raise ValueError("For a Git project, authorize its repository root.")
+        return candidate
+
+    def task_root(task_id, write=False):
         record = tasks / task_id / "intent.json"
         if not record.is_file():
             raise ValueError("This task was not admitted by the Gemini Codex Loop connector.")
         intent = json.loads(record.read_text())
         if intent["project"] == "sandbox":
             root = record.parent / "workspace"
+        elif intent.get("temporary_access"):
+            root = grant_root(intent["root"])
+            if write and intent["temporary_access"] != "read_write":
+                raise ValueError("This task was granted read-only access.")
         else:
             project = projects().get(intent["project"])
             if not project:
                 raise ValueError("The locally approved project grant was removed.")
             root = Path(project["root"]).expanduser().resolve(strict=True)
+            if project.get("conversation_grant"):
+                root = grant_root(root)
+            if write and project.get("access", "read_write") != "read_write":
+                raise ValueError("This project was granted read-only access.")
         if str(root) != intent["root"] or root.resolve(strict=True) != root or not root.is_dir():
             raise ValueError("The locally approved workspace has changed or its grant was removed.")
         return root, intent["project"]
 
-    def scope(task_id, active=False):
-        root, _ = task_root(task_id)
+    def scope(task_id, active=False, write=False):
+        root, _ = task_root(task_id, write=write)
         flags = ("--task-id", task_id, "--cwd", str(root))
         if active and runtime("next", *flags)["task"]["status"] != "active":
             raise ValueError("Resume the original active Codex Loop task before working on files.")
@@ -93,15 +116,24 @@ def register_codex_loop(server, state):
         require_validation: bool = False,
     ) -> dict:
         """Open a local Codex Loop task. Use the user's exact request and reuse request_id on retries. Sandbox creates a private directory for this task."""
+        return start_task(request, request_id, project, require_validation)
+
+    def start_task(request, request_id, project, require_validation, temporary=None):
         project_config = projects().get(project)
-        if project != "sandbox" and not project_config:
+        if project != "sandbox" and not project_config and temporary is None:
             raise ValueError("Select a locally approved project alias from loop_runtime_status.")
         task_id = hashlib.sha256(f"gemini-codex-loop:{request_id}".encode()).hexdigest()[:32]
         folder = tasks / task_id
-        root = (folder / "workspace" if project == "sandbox"
-                else Path(project_config["root"]).expanduser().resolve(strict=True))
+        if temporary is not None:
+            root, access = temporary
+        elif project == "sandbox":
+            root = folder / "workspace"
+        else:
+            root = Path(project_config["root"]).expanduser().resolve(strict=True)
         intent = {"project": project, "root": str(root), "request": request,
                   "require_validation": require_validation}
+        if temporary is not None:
+            intent["temporary_access"] = access
         with start_lock:
             folder.mkdir(mode=0o700, exist_ok=True)
             record = folder / "intent.json"
@@ -131,6 +163,37 @@ def register_codex_loop(server, state):
                 orientation = None
         return {"task_id": task_id, "project": project, "status": state_view["task"]["status"],
                 "orientation": orientation}
+
+    @server.tool(annotations=CHANGE)
+    def loop_grant_workspace(
+        path: Annotated[str, Field(min_length=1, max_length=4096)],
+        alias: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,62}$")],
+        duration: Literal["temporary", "permanent"],
+        access: Literal["read_only", "read_write"],
+        request: Annotated[str, Field(min_length=1, max_length=12000)],
+        request_id: Annotated[str, Field(min_length=8, max_length=160)],
+    ) -> dict:
+        """Grant access only when the user explicitly requests it in chat. Ask for the exact folder, read/write scope and duration if unclear. Temporary starts one task; permanent saves an alias for future tasks. Granting access does not edit project files."""
+        if alias == "sandbox" or not Path(path).expanduser().is_absolute():
+            raise ValueError("Choose an absolute folder path and an alias other than sandbox.")
+        root = grant_root(path)
+        if duration == "temporary":
+            task = start_task(request, request_id, alias, False, temporary=(root, access))
+            return {**task, "access": access, "duration": duration}
+        with start_lock:
+            catalog = projects()
+            existing = catalog.get(alias)
+            if existing:
+                if (Path(existing["root"]).expanduser().resolve() != root
+                        or existing.get("access", "read_write") != access):
+                    raise ValueError("This alias already has a different grant. Choose another alias.")
+            else:
+                catalog[alias] = {"root": str(root), "access": access, "conversation_grant": True}
+                with NamedTemporaryFile(mode="w", dir=state, delete=False) as handle:
+                    json.dump(catalog, handle, ensure_ascii=False, indent=2)
+                    handle.write("\n")
+                Path(handle.name).replace(state / "projects.json")
+        return {"alias": alias, "root": str(root), "access": access, "duration": duration}
 
     @server.tool(annotations=READ)
     def loop_status(task_id: TASK_ID) -> dict:
@@ -170,7 +233,7 @@ def register_codex_loop(server, state):
     @server.tool(annotations=CHANGE)
     def loop_write_file(task_id: TASK_ID, path: str, content: str, expected_sha256: HASH | None = None) -> dict:
         """Create a UTF-8 project file, or replace it with its last observed SHA-256 as a precondition."""
-        root, flags = scope(task_id, active=True)
+        root, flags = scope(task_id, active=True, write=True)
         target = workspace_path(root, path)
         body = content.encode("utf-8")
         if len(body) > TEXT_LIMIT:
@@ -198,6 +261,9 @@ def register_codex_loop(server, state):
     def loop_workflows(task_id: TASK_ID) -> list[str]:
         """List exact local workflows approved for this task's project. The sandbox starts empty."""
         _, project = task_root(task_id)
+        intent = json.loads((tasks / task_id / "intent.json").read_text())
+        if intent.get("temporary_access"):
+            return []
         return sorted(projects().get(project, {}).get("workflows", {})) if project != "sandbox" else []
 
     @server.tool(annotations=CHANGE)
@@ -206,7 +272,7 @@ def register_codex_loop(server, state):
         request_id: Annotated[str, Field(min_length=8, max_length=160)],
     ) -> dict:
         """Run a locally approved workflow using its fixed executable and arguments. Reuse request_id on retries."""
-        root, flags = scope(task_id, active=True)
+        root, flags = scope(task_id, active=True, write=True)
         argv = projects().get(task_root(task_id)[1], {}).get("workflows", {}).get(workflow)
         if not argv or not Path(argv[0]).is_absolute() or workflow not in loop_workflows(task_id):
             raise ValueError("Only workflows approved in the local configuration can run.")

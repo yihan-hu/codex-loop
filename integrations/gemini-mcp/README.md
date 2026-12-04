@@ -62,9 +62,30 @@ python3 -m venv "$state/.venv"
 
 测试写入时，可以要求在 `sandbox` 新建一个 UTF-8 文件，读回后核对内容，并让 Codex Loop 完成任务。沙盒为每个任务创建独立目录。继续原任务时使用原 `task_id`，读取现有状态再决定下一步。
 
-## 5. 本机授权真实项目和流程
+## 5. 在 Gemini 会话里授权目录
 
-若需要访问真实项目，在私有状态目录下建立 `projects.json`。Git 项目应登记授权仓库的实际根目录。下面的值都是占位示例。
+先在 Mac 上创建私有状态目录里的 `grant-roots.json`，登记你允许 Gemini 在对话中申请访问的父目录。默认状态目录为 `~/Library/Application Support/Gemini Codex Loop`，自定义安装以 `GEMINI_LOOP_STATE_DIR` 为准。
+
+```json
+["/absolute/path/to/approved-parent"]
+```
+
+然后在 Gemini 选 `@codex-loop`，给出实际子目录的绝对路径、权限和期限。例如：
+
+```text
+临时授权 /absolute/path/to/approved-parent/example-project，允许本次任务读写。
+永久授权 /absolute/path/to/approved-parent/example-project，登记为 example-project，只读。
+```
+
+- **临时授权**只用于返回的任务 ID。任务结束后访问随之结束，项目列表里不会留下别名。
+- **永久授权**保存为项目别名，后续任务可以复用。删除 `projects.json` 里的对应别名即可撤销。
+- **只读或读写**由桥接检查。它也会检查解析后的路径确实位于已登记的父目录下。Git 项目须使用仓库根目录作为目标。按 Gemini 界面提示确认工具调用。
+
+两种授权即时生效，无需重启。已有安装升级到含 `loop_grant_workspace` 的版本时，重启一次桥接以加载新工具。从 `grant-roots.json` 移除某个父目录后，在该范围内通过会话建立的授权随即失效，前提是没有其他已登记父目录覆盖它。
+
+## 6. 本机登记固定工作流程
+
+也可以在私有状态目录的 `projects.json` 中直接登记项目和固定命令。下面的值都是占位示例。
 
 ```json
 {
