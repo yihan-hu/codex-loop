@@ -42,6 +42,10 @@ flowchart TD
   PQ -->|Visible current-round result| PD
   PD -->|Actual artifact check + lifecycle finish| PL
   PU -. setup and limits .-> PG[Perplexity MCP tutorial]
+  GU[Optional Gemini codex-loop Skill] --> GM[Gemini selects tools]
+  GM --> GF[Independent authenticated MCP over Tailscale Funnel]
+  GF --> GL[Same local Codex Loop runtime CLI]
+  GL --> GPW[Task workspace and validation]
   ROUTE --> DISPATCH[route-check uses snapshot and current task permissions]
   DISPATCH --> LR[Same connector: selected computer runtime cache]
   OBS -->|temporary transport failure| REPAIR[Same-chat scoped technical recovery]
@@ -293,3 +297,7 @@ flowchart LR
 `conversation.py` owns one outer Loop task and advances actual Perplexity responses. It approves only current-task/current-round granted actions. `actors.py` creates independent Incognito conversations, passes full runtime packets/manifest references, preserves role-specific reuse and actual identities, and returns only paths/read receipts to the parent. B/T contexts remain distinct. Epi Prose's existing native backend accepts these actual host actors (historical flag `--codex-native`); no Codex model is invoked and no substitute scientific workflow is introduced. Original runtime finalizers own Current production. The bridge rejects native identities not issued by completed actors in this lifecycle.
 
 `server.mjs` enforces project grants including reads; `source_io.py` preserves public source bytes/provenance and extracts actual text. `manage.py` owns only this adapter's HTTP service and HTTPS tunnel. The client must remain available, and Incognito contexts may expire; missing contexts require truthful new identities. Actual tests cover local Skill loading/help, independent native context transport, and public-source extraction, not full manuscript production quality. Optional adapter source, machine config, credentials and state are excluded from the consumer runtime ZIP; the tutorial is packaged as a reference.
+
+## Optional Gemini Mac adapter
+
+`integrations/gemini-mcp/` provides a Gemini instruction Skill and an independent OAuth-protected MCP bridge. Its launcher publishes a dedicated HTTPS port on a Tailscale node and starts the bridge on local loopback. Gemini owns tool selection and confirmations. The bridge calls the same local `codex_loop.py` lifecycle and keeps connector state private. A fresh task can use an isolated test directory. Named projects and fixed workflows are approved on the Mac. The adapter and Gemini instruction file are installed from the source checkout.

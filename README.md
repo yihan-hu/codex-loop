@@ -31,6 +31,8 @@ See `references/consumer-onboarding.md` for the staged setup checklist and exact
 
 ## What it can do
 
+**Using Gemini on a Mac?** Follow the [Gemini → Mac / Codex Loop tutorial / Gemini 接入教程](integrations/gemini-mcp/README.md) to use the local runtime through a standalone Gemini Skill and an OAuth-protected MCP connector over Tailscale Funnel. Gemini handles the conversation. The Mac runs the task lifecycle, works in approved directories, and records verification. Once paired, select the `codex-loop` Skill to use the connector.
+
 **Using Perplexity ordinary Q&A on a Mac?** The optional [Perplexity → Mac / Codex Loop tutorial](references/perplexity-mcp-tutorial.md) covers the verified authenticated HTTPS setup, a local multi-round conversation driver, scoped automatic confirmations, and saved project settings so daily tasks can be as short as `/write …` in the provided launcher. All model reasoning stays in Perplexity. This is a separate adapter, not a claim that Perplexity Search loads ChatGPT Skills or provides the full Epi Prose production runtime. Source and launchers are in [integrations/perplexity-mcp](integrations/perplexity-mcp/).
 
 Use Codex Loop for objectives such as:
