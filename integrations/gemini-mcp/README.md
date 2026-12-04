@@ -64,7 +64,7 @@ python3 -m venv "$state/.venv"
 
 ### 长任务、中断和本机观察
 
-同一任务用原来的 `task_id`。Gemini 中断后，通过 `loop_runtime_status` 找到相关任务，用 `loop_status` 查实际进展，再用 `loop_resume` 继续。每做完一个可验证的里程碑，`loop_checkpoint` 会保存计划、写入归属和下一步。跨轮报告期间任务仍处于 `active`，收到用户回复后再继续执行。
+同一任务沿用原来的 `task_id`。Gemini 中断后，通过 `loop_runtime_status` 找到相关任务，再用 `loop_status` 查进展。普通里程碑用 `loop_checkpoint(pause_for_report=false)` 保存计划、写入归属和下一步。汇报后结束当前对话轮次，收到用户回复时继续使用原任务。只有下一步需要用户决定或批准时，才用 `pause_for_report=true`。当 `continuation.resume_required` 为真时，在收到用户回复后调用 `loop_resume`。明确的新指示也可通过 `loop_resume` 的 `steer` 参数写入任务。查看进度用只读状态，检查已有结果后再决定是否重试写入或运行流程。
 
 在源码根目录打开一个单独的终端窗口查看新事件。可以省略项目别名，或加 `--once` 查看已有事件后退出。
 

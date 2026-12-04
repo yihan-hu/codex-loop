@@ -30,7 +30,8 @@ WRITE = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=
 CHECKPOINT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
 GEMINI_CONTINUATION = [
     "Keep the full user objective and later steers across turns.",
-    "For multi-step work, complete one verifiable milestone, checkpoint it, then report and wait.",
+    "For a routine milestone, record a checkpoint without pausing, report, and end the turn. "
+    "Pause only when the user's approval or decision is needed before continuing.",
     "Use read-only status for progress or recovery of an unknown task ID.",
     "For a request to continue, use the existing task ID directly when continuation.resume_required is false. "
     "Call loop_resume only when resume_required is true, or when recording a new explicit user steer.",
@@ -400,11 +401,13 @@ def register_codex_loop(server, state):
         summary: Annotated[str, Field(min_length=1, max_length=2000)],
         next_step: Annotated[str, Field(max_length=1000)] | None = None,
         plan: Annotated[list[PlanItem], Field(max_length=32)] | None = None,
-        pause_for_report: bool = True,
+        pause_for_report: bool = False,
     ) -> dict:
-        """Save verified milestone progress. When pausing for a report, end this turn and wait for the user."""
+        """Save verified milestone progress. Set pause_for_report only when the next step needs the user's approval or decision."""
         scope(task_id, active=True)
         store = open_store(task_id=task_id)
+        if store.get_meta("gemini_continuation") == "checkpoint_report":
+            raise ValueError("Resume this task after the user responds to the milestone report.")
         if plan is not None:
             if len({item.id for item in plan}) != len(plan):
                 raise ValueError("Plan IDs must be unique.")
