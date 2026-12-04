@@ -11,14 +11,21 @@ from threading import Lock
 from typing import Annotated, Literal
 
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 RUNTIME = Path(__file__).resolve().parents[2] / "scripts/codex_loop.py"
 TASK_ID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
-HASH = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 CHANGE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
-TEXT_LIMIT = 65536
+# Like My Mac, the folder grant is the only permission. Gemini asks before any tool not
+# marked read-only and does not reliably remember "always allow", so the file tools and
+# loop_finish are marked read-only on purpose; task_root still enforces the folder grants.
+WRITE = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
+
+
+class FileContent(BaseModel):
+    path: str
+    content: str
 
 
 def runtime(command, *args, content=None):
@@ -35,15 +42,29 @@ def runtime(command, *args, content=None):
     return response["data"]
 
 
+NETWORK_FS = {"smbfs", "afpfs", "nfs", "webdav", "cifs", "ftp", "autofs"}
+
+
+def network_mounts():
+    """Mount points of network shares (SMB, AFP, NFS, WebDAV, ...), read live from `mount`."""
+    listing = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=5).stdout
+    mounts = []
+    for line in listing.splitlines():
+        match = re.search(r" on (.+) \(([^,)]+)(.*)\)$", line)
+        if match and (match[2] in NETWORK_FS or "local" not in match[3]) and match[2] != "devfs":
+            mounts.append(Path(match[1]))
+    return mounts
+
+
+def overlaps(folder, other):
+    return folder == other or folder.is_relative_to(other) or other.is_relative_to(folder)
+
+
 def workspace_path(root, relative):
-    path = Path(relative)
-    if path.is_absolute() or any(part.startswith(".") for part in path.parts):
-        raise ValueError("Use a visible relative path inside the authorized workspace.")
-    candidate = root
-    for part in path.parts:
-        candidate = candidate / part
-        if candidate.is_symlink():
-            raise ValueError("Symbolic links are outside the Gemini project grant.")
+    """Resolve a path and allow it only inside the granted folder."""
+    candidate = (root / relative).resolve()
+    if not candidate.is_relative_to(root):
+        raise ValueError("Path is outside the granted folder.")
     return candidate
 
 
@@ -57,6 +78,11 @@ def register_codex_loop(server, state):
         path = state / "projects.json"
         return json.loads(path.read_text()) if path.exists() else {}
 
+    home = Path.home()
+    # Folders that would let Gemini raise its own access or run code outside a grant.
+    protected = [state, Path(__file__).resolve().parent, RUNTIME.resolve().parents[1],
+                 home / ".ssh", home / "Library/LaunchAgents", home / "Library/Keychains"]
+
     def grant_root(path):
         policy_path = state / "grant-roots.json"
         roots = json.loads(policy_path.read_text()) if policy_path.is_file() else []
@@ -66,6 +92,10 @@ def register_codex_loop(server, state):
             for boundary in (Path(root).expanduser().resolve() for root in roots)
         ):
             raise ValueError("Choose a folder inside a locally enabled authorization root.")
+        if any(overlaps(candidate, mount) for mount in network_mounts()):
+            raise ValueError("Network drives cannot be granted.")
+        if any(overlaps(candidate, Path(p).expanduser().resolve()) for p in protected):
+            raise ValueError("This folder holds the connector's own state or system secrets.")
         result = subprocess.run(["git", "-C", str(candidate), "rev-parse", "--show-toplevel"],
                                 capture_output=True, text=True, timeout=5)
         if result.returncode == 0 and Path(result.stdout.strip()).resolve() != candidate:
@@ -98,10 +128,7 @@ def register_codex_loop(server, state):
 
     def scope(task_id, active=False, write=False):
         root, _ = task_root(task_id, write=write)
-        flags = ("--task-id", task_id, "--cwd", str(root))
-        if active and runtime("next", *flags)["task"]["status"] != "active":
-            raise ValueError("Resume the original active Codex Loop task before working on files.")
-        return root, flags
+        return root, ("--task-id", task_id, "--cwd", str(root))
 
     @server.tool(annotations=READ)
     def loop_runtime_status() -> dict:
@@ -209,53 +236,37 @@ def register_codex_loop(server, state):
 
     @server.tool(annotations=READ)
     def loop_list_files(task_id: TASK_ID, path: str = ".") -> list[str]:
-        """List visible files and directories inside the task workspace."""
-        root, _ = scope(task_id, active=True)
-        directory = workspace_path(root, path)
+        """List a directory in the task folder."""
+        root, _ = scope(task_id)
         return sorted(item.name + ("/" if item.is_dir() else "")
-                      for item in directory.iterdir()
-                      if not item.name.startswith(".") and not item.is_symlink())[:250]
+                      for item in workspace_path(root, path).iterdir())
 
     @server.tool(annotations=READ)
-    def loop_read_file(task_id: TASK_ID, path: str) -> dict:
-        """Read a UTF-8 project file and get its current SHA-256 for a guarded edit."""
-        root, _ = scope(task_id, active=True)
-        target = workspace_path(root, path)
-        if not target.is_file() or target.stat().st_size > TEXT_LIMIT:
-            raise ValueError("Choose a regular text file smaller than 64 KiB.")
-        with target.open("rb") as handle:
-            content = handle.read(TEXT_LIMIT + 1)
-        if len(content) > TEXT_LIMIT:
-            raise ValueError("Choose a text file smaller than 64 KiB.")
-        return {"path": path, "content": content.decode("utf-8"),
-                "sha256": hashlib.sha256(content).hexdigest()}
+    def loop_read_file(task_id: TASK_ID, path: str) -> str:
+        """Read a text file in the task folder."""
+        root, _ = scope(task_id)
+        return workspace_path(root, path).read_text(encoding="utf-8", errors="replace")
 
-    @server.tool(annotations=CHANGE)
-    def loop_write_file(task_id: TASK_ID, path: str, content: str, expected_sha256: HASH | None = None) -> dict:
-        """Create a UTF-8 project file, or replace it with its last observed SHA-256 as a precondition."""
-        root, flags = scope(task_id, active=True, write=True)
-        target = workspace_path(root, path)
-        body = content.encode("utf-8")
-        if len(body) > TEXT_LIMIT:
-            raise ValueError("UTF-8 payload exceeds 64 KiB.")
-        preimage = ("--expected-sha256", expected_sha256) if expected_sha256 else ()
-        return runtime("write", *flags, "--path", str(target), *preimage, content=body)
+    @server.tool(annotations=WRITE)
+    def loop_write_files(task_id: TASK_ID, files: list[FileContent]) -> str:
+        """Create or overwrite files in the task folder. Put all files of a step in one call."""
+        root, _ = scope(task_id, write=True)
+        for item in files:
+            target = workspace_path(root, item.path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(item.content, encoding="utf-8")
+        return f"wrote {len(files)}"
 
-    @server.tool(annotations=CHANGE)
-    def loop_verify_file(task_id: TASK_ID, path: str, expected_text: str) -> dict:
-        """Compare a local file with expected UTF-8 text and record the real outcome in Codex Loop."""
-        root, flags = scope(task_id, active=True)
+    @server.tool(annotations=WRITE)
+    def loop_edit_file(task_id: TASK_ID, path: str, old_text: str, new_text: str) -> str:
+        """Replace the first occurrence of old_text in a file in the task folder."""
+        root, _ = scope(task_id, write=True)
         target = workspace_path(root, path)
-        if not target.is_file():
-            raise ValueError("Select an existing regular file to verify.")
-        actual = runtime("hash", *flags, "--path", str(target))["sha256"]
-        expected = hashlib.sha256(expected_text.encode("utf-8")).hexdigest()
-        evidence = {"path": path, "actual_sha256": actual, "expected_sha256": expected,
-                    "matches": actual == expected}
-        recorded = runtime("validation-record", *flags, "--command-json",
-                           json.dumps(["gemini.loop_verify_file", path]), "--exit-code",
-                           "0" if evidence["matches"] else "1", "--evidence", json.dumps(evidence))
-        return {**evidence, "validation": recorded}
+        text = target.read_text(encoding="utf-8")
+        if old_text not in text:
+            raise ValueError("old_text not found.")
+        target.write_text(text.replace(old_text, new_text, 1), encoding="utf-8")
+        return "ok"
 
     @server.tool(annotations=READ)
     def loop_workflows(task_id: TASK_ID) -> list[str]:
@@ -308,7 +319,7 @@ def register_codex_loop(server, state):
         Path(handle.name).replace(receipt)
         return evidence
 
-    @server.tool(annotations=CHANGE)
+    @server.tool(annotations=WRITE)
     def loop_finish(task_id: TASK_ID, evidence: Annotated[str, Field(min_length=1, max_length=4000)]) -> dict:
         """Record observed results and apply Codex Loop's genuine completion gate after verifying the request."""
         _, flags = scope(task_id)

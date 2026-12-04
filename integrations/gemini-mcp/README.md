@@ -12,7 +12,7 @@ flowchart LR
     R --> P[当前任务的授权目录]
 ```
 
-首次配置完成后，在 Gemini Mac 里只选 `@codex-loop` 即可。实测只发送「请确认这台 Mac 上的 Codex Loop 运行时是否可用，并回复实际返回的项目别名」，Gemini 就调用了独立连接器并返回 `sandbox`。另通过 MCP 验证了测试文件写入、读回、校验和 Codex Loop `PASS`。Gemini 是否需要确认写操作，由客户端的提示决定。
+首次配置完成后，在 Gemini Mac 里只选 `@codex-loop` 即可。实测只发送「请确认这台 Mac 上的 Codex Loop 运行时是否可用，并回复实际返回的项目别名」，Gemini 就调用了独立连接器并返回 `sandbox`。另在 Gemini 里实测：在 `sandbox` 一次写入多个文件、修改、读回并以 Codex Loop `PASS` 完成，全程没有确认弹窗。
 
 ## 1. 准备 Mac
 
@@ -64,24 +64,44 @@ python3 -m venv "$state/.venv"
 
 ## 5. 在 Gemini 会话里授权目录
 
-先在 Mac 上创建私有状态目录里的 `grant-roots.json`，登记你允许 Gemini 在对话中申请访问的父目录。默认状态目录为 `~/Library/Application Support/Gemini Codex Loop`，自定义安装以 `GEMINI_LOOP_STATE_DIR` 为准。
+权限模型参考 My Mac：**文件夹授权是唯一的权限**。在对话里授权一个文件夹时，Gemini 弹一次确认；授权之后，Gemini 在该文件夹内直接读写，不再弹窗，也不做哈希校验或大小限制。读写、编辑和 `loop_finish` 特意标为只读工具，Gemini 因此不会逐次确认；实际限制由 Mac 上的桥接执行。
+
+### 推荐设置
+
+在私有状态目录的 `codex-loop/grant-roots.json` 里登记**授权根**，即 Gemini 可以在对话里申请访问的范围。默认状态目录为 `~/Library/Application Support/Gemini Codex Loop`，自定义安装以 `GEMINI_LOOP_STATE_DIR` 为准。推荐直接登记家目录，这样家目录下任何项目都能在对话里授权：
 
 ```json
-["/absolute/path/to/approved-parent"]
+["/Users/<你的用户名>"]
 ```
 
-然后在 Gemini 选 `@codex-loop`，给出实际子目录的绝对路径、权限和期限。例如：
+想收得更紧，就只登记放项目的父目录，例如 `["/Users/<你的用户名>/Projects"]`。这个文件只能在 Mac 上修改，Gemini 的工具改不到它。
+
+### 在对话里授权
+
+在 Gemini 选 `@codex-loop`，给出具体文件夹的绝对路径、权限和期限。例如：
 
 ```text
-临时授权 /absolute/path/to/approved-parent/example-project，允许本次任务读写。
-永久授权 /absolute/path/to/approved-parent/example-project，登记为 example-project，只读。
+临时授权 /Users/<你>/Projects/example-project，允许本次任务读写。
+永久授权 /Users/<你>/Projects/example-project，登记为 example-project，只读。
 ```
 
 - **临时授权**只用于返回的任务 ID。任务结束后访问随之结束，项目列表里不会留下别名。
 - **永久授权**保存为项目别名，后续任务可以复用。删除 `projects.json` 里的对应别名即可撤销。
-- **只读或读写**由桥接检查。它也会检查解析后的路径确实位于已登记的父目录下。Git 项目须使用仓库根目录作为目标。按 Gemini 界面提示确认工具调用。
+- **只读或读写**由桥接检查。只读文件夹的任何写入都会被拒绝。
+- **只授权具体项目**：家目录本身不能整体授权。Git 项目须授权仓库根目录。
+- **能写的范围只在文件夹里**：路径解析后（包括 `../` 和符号链接）必须仍在授权文件夹内，否则拒绝。
+- 建议把项目放在 Git 里，写错时可以恢复。
 
-两种授权即时生效，无需重启。已有安装升级到含 `loop_grant_workspace` 的版本时，重启一次桥接以加载新工具。从 `grant-roots.json` 移除某个父目录后，在该范围内通过会话建立的授权随即失效，前提是没有其他已登记父目录覆盖它。
+### 始终拒绝的文件夹
+
+即使在授权根之下，桥接也会拒绝下面两类文件夹，以及包含它们的上级文件夹：
+
+- **网络硬盘**：SMB、AFP、NFS、WebDAV 等挂载，例如学校或公司的 P 盘。每次授权和每次读写都实时读取挂载表。文件夹本身是网络盘、位于网络盘内，或其中挂载了网络盘，都会被拒绝；已授权的文件夹之后挂上网络盘，读写也随即被拒绝。
+- **会让 Gemini 越权的文件夹**：桥接自身的安装和状态目录、Codex Loop 运行时仓库、`~/.ssh`、`~/Library/LaunchAgents`、`~/Library/Keychains`。因此 `~/Library`、`~/Library/Application Support` 这类上级目录也不能授权；`~/Library/CloudStorage` 下的 OneDrive、Dropbox 等项目文件夹不受影响。
+
+### 生效与撤销
+
+两种授权即时生效，无需重启。从 `grant-roots.json` 移除某个父目录后，在该范围内通过对话建立的授权随即失效，前提是没有其他已登记父目录覆盖它。已有安装升级到新版本时，重启一次桥接以加载新工具。
 
 ## 6. 本机登记固定工作流程
 

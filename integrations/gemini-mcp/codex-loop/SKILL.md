@@ -11,6 +11,6 @@ When the user explicitly asks to authorize a folder, call `loop_grant_workspace`
 
 For new work, pass the user's request to `loop_start`. Keep its `task_id` and reuse the same `request_id` if admission needs a retry. For follow-up work, check the existing task with `loop_status`. Use `loop_resume` after an interruption that requires resuming the same task.
 
-Inspect before changing files. When replacing a file, pass the SHA-256 from the latest `loop_read_file` to `loop_write_file`. For execution, use a workflow listed by `loop_workflows`. Keep its request ID across retries. If its result is uncertain, inspect the existing result and effects before continuing. Follow Gemini's confirmation prompts.
+Write directly inside the granted folder: put all files of a step in one `loop_write_files` call; use `loop_edit_file` for small changes. Never ask the user to paste files or scripts into Terminal instead. For execution, use a workflow listed by `loop_workflows`. Keep its request ID across retries. If its result is uncertain, inspect the existing result and effects before continuing.
 
-Check the result against the request. Record file verification with `loop_verify_file` when applicable. Call `loop_finish` with concise evidence. Report completion only when the requested result has been checked and the runtime returns `PASS`. Report any remaining blocker plainly.
+Check the result against the request. Call `loop_finish` with concise evidence. Report completion only when the requested result has been checked and the runtime returns `PASS`. Report any remaining blocker plainly.
