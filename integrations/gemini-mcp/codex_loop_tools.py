@@ -31,7 +31,9 @@ CHECKPOINT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorl
 GEMINI_CONTINUATION = [
     "Keep the full user objective and later steers across turns.",
     "For multi-step work, complete one verifiable milestone, checkpoint it, then report and wait.",
-    "After an interruption or a request to continue, discover the matching task and resume its existing ID.",
+    "Use read-only status for progress or recovery of an unknown task ID.",
+    "For a request to continue, use the existing task ID directly when continuation.resume_required is false. "
+    "Call loop_resume only when resume_required is true, or when recording a new explicit user steer.",
 ]
 
 
@@ -257,8 +259,14 @@ def register_codex_loop(server, state):
         mode = store.get_meta("gemini_continuation", "execute")
         result.update(task_details(store, recent_tool_events().get(task_id)))
         result["continuation_contract"] = GEMINI_CONTINUATION
-        result["continuation"] = {**result.get("continuation", {}), "mode": mode}
-        if mode == "checkpoint_report" and store.task_status() == "active":
+        status = store.task_status()
+        result["continuation"] = {
+            **result.get("continuation", {}),
+            "mode": mode,
+            "resume_required": status in {"paused", "blocked"}
+            or (status == "active" and mode == "checkpoint_report"),
+        }
+        if mode == "checkpoint_report" and status == "active":
             result["continuation"].update(resumable=True, turn_action="report_to_user_and_wait")
         return result
 
@@ -415,7 +423,7 @@ def register_codex_loop(server, state):
 
     @admit_tool(annotations=CHANGE)
     def loop_resume(task_id: TASK_ID, steer: Annotated[str, Field(max_length=12000)] | None = None) -> dict:
-        """Resume the same task and optionally record a new explicit user instruction."""
+        """Resume when loop_status says resume_required, or record a new explicit user steer. Use loop_status for progress and the existing task ID for ordinary continuation."""
         _, flags = scope(task_id)
         result = runtime("resume", *flags)
         if result.get("workspace_status", {}).get("recovery_required"):
