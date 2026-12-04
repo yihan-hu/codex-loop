@@ -46,6 +46,8 @@ flowchart TD
   GM --> GF[Independent authenticated MCP over Tailscale Funnel]
   GF --> GL[Same local Codex Loop runtime CLI]
   GL --> GPW[Task workspace and validation]
+  GF --> GEV[Local tool event log and watch command]
+  GL --> GCP[Task discovery, recorded writes, and milestone checkpoints]
   ROUTE --> DISPATCH[route-check uses snapshot and current task permissions]
   DISPATCH --> LR[Same connector: selected computer runtime cache]
   OBS -->|temporary transport failure| REPAIR[Same-chat scoped technical recovery]
@@ -301,3 +303,5 @@ flowchart LR
 ## Optional Gemini Mac adapter
 
 `integrations/gemini-mcp/` provides a Gemini instruction Skill and an independent OAuth-protected MCP bridge. Its launcher publishes a dedicated HTTPS port on a Tailscale node and starts the bridge on local loopback. Gemini owns tool selection. As with My Mac, the folder grant is the only permission: Gemini confirms a grant once, and file reads, writes and `loop_finish` inside the granted folder then run without prompts. The bridge enforces the folder boundary, read-only grants, a Mac-side grant root, and a refusal of network drives and of folders that would let the connector raise its own access. The bridge calls the same local `codex_loop.py` lifecycle for task state and completion and keeps connector state private. A fresh task can use an isolated test directory. Fixed workflows are approved on the Mac. The adapter and Gemini instruction file are installed from the source checkout.
+
+The Gemini bridge projects task discovery, write hashes and milestone checkpoints from local lifecycle state. A milestone can yield the conversation turn while its task stays active; a later resume continues the same task. The local `codex-loop watch` command tails bridge events independently of Gemini’s response display.

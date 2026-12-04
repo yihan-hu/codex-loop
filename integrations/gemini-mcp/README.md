@@ -62,6 +62,18 @@ python3 -m venv "$state/.venv"
 
 测试写入时，可以要求在 `sandbox` 新建一个 UTF-8 文件，读回后核对内容，并让 Codex Loop 完成任务。沙盒为每个任务创建独立目录。继续原任务时使用原 `task_id`，读取现有状态再决定下一步。
 
+### 长任务、中断和本机观察
+
+同一任务用原来的 `task_id`。Gemini 中断后，通过 `loop_runtime_status` 找到相关任务，用 `loop_status` 查实际进展，再用 `loop_resume` 继续。每做完一个可验证的里程碑，`loop_checkpoint` 会保存计划、写入归属和下一步。跨轮报告期间任务仍处于 `active`，收到用户回复后再继续执行。
+
+在源码根目录打开一个单独的终端窗口查看新事件。可以省略项目别名，或加 `--once` 查看已有事件后退出。
+
+```sh
+python3 scripts/codex_loop.py watch example-project
+```
+
+日志默认写在 Mac 的 `~/.codex-loop/events.jsonl`，包含工具名、路径和执行结果。工作区归属以记录的写入哈希与当前文件匹配为依据。早于这个版本的写入可能没有记录，外部修改也可能使哈希失效。
+
 ## 5. 在 Gemini 会话里授权目录
 
 权限模型参考 My Mac：**文件夹授权是唯一的权限**。在对话里授权一个文件夹时，Gemini 弹一次确认；授权之后，Gemini 在该文件夹内直接读写，不再弹窗，也不做哈希校验或大小限制。读写、编辑和 `loop_finish` 特意标为只读工具，Gemini 因此不会逐次确认；实际限制由 Mac 上的桥接执行。

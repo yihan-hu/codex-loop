@@ -130,6 +130,7 @@ HOST_ADAPTER_COMMANDS = (
     ('host-project', 'edit saved project locations in the current private Host Profile'),
     ('execution-resolve', 'resolve saved Web/computer defaults and ordered local connections'),
     ('progress-config', 'compatibility facade for private progress-visibility preferences'),
+    ('watch', 'follow local Gemini tool events, optionally filtered by project'),
     ('progress-policy', 'resolve progress behavior for lightweight or substantive work'),
     ('route-init', 'initialize deterministic conversation-scoped routing state'),
     ('route-show', 'show deterministic conversation-scoped routing state'),
@@ -1750,6 +1751,9 @@ def main() -> int:
             return _cmd_instructions(argv)
         if argv[0] == 'authority':
             return _cmd_authority(argv)
+        if argv[0] == 'watch':
+            from codex_loop_runtime.watch import run_watch
+            return run_watch(argv[1:])
         if argv[0] == 'next':
             return _cmd_next(argv)
         if argv[0] == 'resume':

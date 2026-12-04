@@ -9,7 +9,9 @@ Use the **@codex-loop-mac** connected app for this workflow. Confirm availabilit
 
 When the user explicitly asks to authorize a folder, call `loop_grant_workspace` with its exact path, access (read-only or read/write) and duration (temporary or permanent). Use the returned task ID for a temporary grant. A permanent grant returns a project alias for future tasks. Follow Gemini's confirmation prompt.
 
-For new work, pass the user's request to `loop_start`. Keep its `task_id` and reuse the same `request_id` if admission needs a retry. For follow-up work, check the existing task with `loop_status`. Use `loop_resume` after an interruption that requires resuming the same task.
+Before starting or resuming, call `loop_runtime_status` with the project when known. If an active task matches the user's request, use its existing `task_id`. Use `loop_status` to report progress and `loop_resume` to continue. Pass `steer` only for an actual new user instruction. Bootstrap unrelated work with `loop_start`, using the exact request and the same `request_id` on admission retries.
+
+For work spanning multiple modules or write batches, finish one verifiable milestone per turn. Record the plan, concrete results and the next step with `loop_checkpoint(pause_for_report=true)`. End the turn with the task ID, files written, checks actually run and the next step. Continue when the user replies. After a stop, locate the task and inspect its recorded writes and last tool event. Call an unfinished step uncertain when its result was not observed.
 
 Write directly inside the granted folder: put all files of a step in one `loop_write_files` call; use `loop_edit_file` for small changes. Never ask the user to paste files or scripts into Terminal instead. For execution, use a workflow listed by `loop_workflows`. Keep its request ID across retries. If its result is uncertain, inspect the existing result and effects before continuing.
 

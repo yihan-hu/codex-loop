@@ -715,7 +715,7 @@ class StateStore:
         clean_reason = scrub_persisted_text(override_reason, limit=4096)
         with self.connect() as db:
             db.execute(
-                "INSERT INTO mutations(generation,path,kind,pre_sha256,post_sha256,protected,override_reason) VALUES(?,?,?,?,?,?,?)",
+                "INSERT INTO mutations(generation,path,kind,pre_sha256,post_sha256,protected,override_reason,created_at) VALUES(?,?,?,?,?,?,?,strftime('%Y-%m-%d %H:%M:%f','now'))",
                 (generation, _unicode_safe(path), kind, pre_hash, post_hash, int(protected), clean_reason),
             )
         return generation
@@ -1086,12 +1086,19 @@ self, generation: int) -> dict[str, Any]:
             cur = db.execute("INSERT INTO checkpoints(generation,summary_json) VALUES(?,?)", (self.generation(), encoded))
             return int(cur.lastrowid)
 
-    def latest_checkpoint(self) -> dict[str, Any] | None:
+    def checkpoints(self, limit: int = 3) -> list[dict[str, Any]]:
         with self.connect() as db:
-            row = db.execute("SELECT id,generation,summary_json,created_at FROM checkpoints ORDER BY id DESC LIMIT 1").fetchone()
-        if row is None:
-            return None
-        return {"id": int(row["id"]), "generation": int(row["generation"]), "summary": json.loads(row["summary_json"]), "created_at": row["created_at"]}
+            rows = db.execute(
+                "SELECT id,generation,summary_json,created_at FROM checkpoints ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [{"id": int(row["id"]), "generation": int(row["generation"]),
+                 "summary": json.loads(row["summary_json"]), "created_at": row["created_at"]}
+                for row in rows]
+
+    def latest_checkpoint(self) -> dict[str, Any] | None:
+        checkpoints = self.checkpoints(1)
+        return checkpoints[0] if checkpoints else None
 
     @staticmethod
     def _decode_isolation_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
