@@ -162,6 +162,7 @@ python3 scripts/codex_loop.py execution-resolve --connection my-mac
 | Platform 显示 Tunnels access required | 当前组织及 Read / Manage / Use 权限；不通过充值解决权限缺失 |
 | ChatGPT 看不到 Tunnel | 目标 workspace 是否关联、创建者是否有 Use 权限、是否有开发者模式权限 |
 | App 可以创建，实际工具调用失败 | 客户端是否仍运行、server 是否正常、当前聊天是否加入该 app |
+| 已授权的中文路径仍被 My Mac 拒绝 | [检查 HTTP 后端的授权指纹](#my-mac-已授权的中文目录仍被拒绝) |
 | 能读文件，不能执行 Local 任务 | MCP 是否真的提供终端和 Python，所需路径/命令是否获准 |
 | `needs_observation` 或 no available connection | 尚未得到实际可用性证据；不能仅凭登记跳过检查 |
 | 命令返回缺失/超时 | 在原连接核对原操作状态，再决定下一步；不通过后备重放写操作 |
@@ -209,6 +210,26 @@ macOS 的 `.command` 启动文件可按用户要求做到双击直接启动，�
 注意：`tunnel-client runtimes connect` 会重新生成 native profile。并发数和 HTTP 认证头必须在启动环境中提供，并写回生成的私有配置，不能只在启动前修改 profile 后假定设置仍在。环境中保存文件引用，避免把密钥本身写进命令行。
 
 验证至少包括：两个同时连接的会话 ID 不同，终端列表互相隔离，结束其中一个后另一个继续执行；不带会话 ID 的工具发现和调用可以执行；工具安全声明仍存在、可选 UI 模板已移除；无认证和不受信任 Origin 被拒绝。先验证本机 HTTP 和 macOS 服务，再切换 Tunnel 验证 ChatGPT 的实际调用。不得把本机测试通过说成已经完成整条 ChatGPT 链路验证。
+
+
+### My Mac 已授权的中文目录仍被拒绝
+
+如果同一聊天已通过 `workspace-admit` 授权目录，Mac 本机也能读写，但 My Mac 只在含中文或其他非 ASCII 字符的路径上返回 `No authorized project for this conversation` 或 `Project path not authorized`，先对比 Codex Loop 和 HTTP 后端算出的授权指纹。Codex Loop 使用 UTF-8 编码的紧凑 JSON，键排序为 `kind`、`name`、`path`，并按 Python 的 `ensure_ascii=True` 转义字符。Node.js 的 `JSON.stringify` 默认保留中文原字符，因此两边会对不同的字节计算 SHA-256。路径中的空格可以保留。生成端见 [Codex Loop 授权指纹实现](../scripts/codex_loop_runtime/workspace_registry.py)。
+
+在本机 HTTP 后端的项目授权校验中，用下列函数替换直接对 `JSON.stringify` 结果取哈希的逻辑。调用时传入注册表键 `alias` 和对应的 `entry`。读取授权记录、核对真实路径和检查目标是否位于已授权根目录的步骤继续照常执行。
+
+```javascript
+import {createHash} from 'node:crypto';
+
+function workspaceFingerprint(name, entry) {
+  const json = JSON.stringify({kind: entry.kind, name, path: entry.path});
+  const asciiJson = json.replace(/[\u007f-\uffff]/g, char =>
+    '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+  return createHash('sha256').update(asciiJson, 'utf8').digest('hex');
+}
+```
+
+等当前工具调用和终端工作结束后，只重启 My Mac 的本机 HTTP 后端。用同一聊天和原有授权重新验证。回归测试可用 Codex Loop 授权一个含中文和空格的临时目录，通过 My Mac 列出目录、创建并读回一个临时文件，随后删除该文件。再确认已授权的纯 ASCII 路径仍可访问，以及已登记但未授权的相邻目录仍被拒绝。
 
 
 ### 启动失败：`main channel is required`
